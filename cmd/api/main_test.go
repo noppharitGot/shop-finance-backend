@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,6 +21,25 @@ import (
 )
 
 const testDatabaseURL = "postgres://shop_finance_app:shop_finance_dev@127.0.0.1:5432/shop_finance_manager_test?sslmode=disable"
+const testDatabaseLockPath = "/tmp/shop-finance-manager-test-db.lock"
+
+func lockTestDatabase(t *testing.T) func() {
+	t.Helper()
+
+	lockFile, err := os.OpenFile(filepath.Clean(testDatabaseLockPath), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open test database lock: %v", err)
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		_ = lockFile.Close()
+		t.Fatalf("lock test database: %v", err)
+	}
+
+	return func() {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = lockFile.Close()
+	}
+}
 
 func newServerWithStore(dataStore *store.Store) *apiServer {
 	server := &apiServer{
@@ -44,6 +65,8 @@ func newServerWithStore(dataStore *store.Store) *apiServer {
 
 func newIntegrationTestServer(t *testing.T) *apiServer {
 	t.Helper()
+	unlock := lockTestDatabase(t)
+	t.Cleanup(unlock)
 
 	databaseURL := os.Getenv("SHOP_FINANCE_TEST_DATABASE_URL")
 	if databaseURL == "" {
