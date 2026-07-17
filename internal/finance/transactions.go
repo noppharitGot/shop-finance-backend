@@ -29,9 +29,54 @@ type Transaction struct {
 	CreatedAt    string  `json:"created_at"`
 }
 
+var categoryAliases = map[string]string{
+	"ของใช้":              "supplies",
+	"supplies":            "supplies",
+	"ซื้อของใช้":          "supplies",
+	"sales":               "sales",
+	"ยอดขาย":              "sales",
+	"income":              "sales",
+	"rent":                "rent",
+	"ค่าเช่า":             "rent",
+	"utilities":           "utilities",
+	"ค่าสาธารณูปโภค":      "utilities",
+	"utility":             "utilities",
+	"wages":               "wages",
+	"ค่าจ้าง":             "wages",
+	"salary":              "wages",
+	"transport":           "transport",
+	"เดินทาง":             "transport",
+	"logistics":           "transport",
+	"marketing":           "marketing",
+	"การตลาด":            "marketing",
+	"maintenance":         "maintenance",
+	"ซ่อมบำรุง":           "maintenance",
+	"fees":                "fees",
+	"ค่าธรรมเนียม":        "fees",
+	"other":               "other",
+	"อื่นๆ":               "other",
+}
+
+func NormalizeCategory(category string) string {
+	normalized := strings.TrimSpace(category)
+	if normalized == "" {
+		return ""
+	}
+
+	if canonical, ok := categoryAliases[strings.ToLower(normalized)]; ok {
+		return canonical
+	}
+
+	if canonical, ok := categoryAliases[normalized]; ok {
+		return canonical
+	}
+
+	return strings.ToLower(normalized)
+}
+
 func (in *TransactionInput) Normalize() error {
 	in.Type = strings.TrimSpace(strings.ToLower(in.Type))
-	in.Category = strings.TrimSpace(in.Category)
+	in.Category = NormalizeCategory(in.Category)
 	in.Description = strings.TrimSpace(in.Description)
 	in.BillImageURL = strings.TrimSpace(in.BillImageURL)
 	in.OccurredAt = strings.TrimSpace(in.OccurredAt)

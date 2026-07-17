@@ -89,6 +89,7 @@ func main() {
 	mux.HandleFunc("/auth/line/link", server.withAuth(server.authHandler.HandleLineLink))
 	mux.HandleFunc("/auth/line/unlink", server.withAuth(server.authHandler.HandleLineUnlink))
 	mux.HandleFunc("/transactions", server.withAuth(server.financeHandler.HandleTransactions))
+	mux.HandleFunc("/transactions/", server.withAuth(server.financeHandler.HandleTransactionByID))
 	mux.HandleFunc("/reports/summary", server.withAuth(server.financeHandler.HandleReportSummary))
 	mux.HandleFunc("/dashboard", server.withAuth(server.financeHandler.HandleDashboard))
 	mux.HandleFunc("/ocr/status", server.withAuth(server.systemHandler.HandleOCRStatus))
@@ -156,7 +157,7 @@ func (s *apiServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 
 		if r.Method == http.MethodOptions {

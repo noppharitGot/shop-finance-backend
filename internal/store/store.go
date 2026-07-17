@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/user/shop-finance-manager/internal/finance"
@@ -19,6 +20,16 @@ var (
 
 type Store struct {
 	db *sql.DB
+}
+
+type TransactionFilter struct {
+	Limit    int
+	Offset   int
+	Type     string
+	Category string
+	Search   string
+	From     *time.Time
+	To       *time.Time
 }
 
 type User struct {
@@ -449,17 +460,148 @@ func (s *Store) CreateTransaction(userID int64, input finance.TransactionInput) 
 	return transaction, nil
 }
 
-func (s *Store) ListTransactions(userID int64, limit int) ([]finance.Transaction, error) {
-	rows, err := s.db.Query(
+func (s *Store) GetTransactionByID(userID, transactionID int64) (finance.Transaction, error) {
+	var transaction finance.Transaction
+	err := s.db.QueryRow(
 		`SELECT id, user_id, type, amount, category, description, COALESCE(bill_image_url, ''),
 		        TO_CHAR(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
 		        TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-		 FROM transactions WHERE user_id = $1 ORDER BY occurred_at DESC, id DESC LIMIT $2`,
+		 FROM transactions
+		 WHERE user_id = $1 AND id = $2`,
 		userID,
-		limit,
+		transactionID,
+	).Scan(
+		&transaction.ID,
+		&transaction.UserID,
+		&transaction.Type,
+		&transaction.Amount,
+		&transaction.Category,
+		&transaction.Description,
+		&transaction.BillImageURL,
+		&transaction.OccurredAt,
+		&transaction.CreatedAt,
 	)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, sql.ErrNoRows) {
+			return finance.Transaction{}, ErrNotFound
+		}
+		return finance.Transaction{}, err
+	}
+
+	return transaction, nil
+}
+
+func (s *Store) UpdateTransaction(userID, transactionID int64, input finance.TransactionInput) (finance.Transaction, error) {
+	if err := input.Normalize(); err != nil {
+		return finance.Transaction{}, err
+	}
+
+	_, err := s.db.Exec(
+		`UPDATE transactions
+		 SET type = $1,
+		     amount = $2,
+		     category = $3,
+		     description = $4,
+		     bill_image_url = NULLIF($5, ''),
+		     occurred_at = $6
+		 WHERE user_id = $7 AND id = $8`,
+		input.Type,
+		input.Amount,
+		input.Category,
+		input.Description,
+		input.BillImageURL,
+		input.OccurredAt,
+		userID,
+		transactionID,
+	)
+	if err != nil {
+		return finance.Transaction{}, err
+	}
+
+	return s.GetTransactionByID(userID, transactionID)
+}
+
+func (s *Store) DeleteTransaction(userID, transactionID int64) error {
+	result, err := s.db.Exec(
+		`DELETE FROM transactions WHERE user_id = $1 AND id = $2`,
+		userID,
+		transactionID,
+	)
+	if err != nil {
+		return err
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return ErrNotFound
+	}
+
+	return nil
+}
+
+func (s *Store) ListTransactions(userID int64, filter TransactionFilter) ([]finance.Transaction, int, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	where := []string{"user_id = $1"}
+	args := []any{userID}
+
+	if trimmed := strings.TrimSpace(strings.ToLower(filter.Type)); trimmed == "income" || trimmed == "expense" {
+		args = append(args, trimmed)
+		where = append(where, fmt.Sprintf("type = $%d", len(args)))
+	}
+
+	if category := strings.TrimSpace(filter.Category); category != "" {
+		args = append(args, finance.NormalizeCategory(category))
+		where = append(where, fmt.Sprintf("category = $%d", len(args)))
+	}
+
+	if search := strings.TrimSpace(filter.Search); search != "" {
+		args = append(args, "%"+strings.ToLower(search)+"%")
+		where = append(where, fmt.Sprintf("(LOWER(COALESCE(description, '')) LIKE $%d OR LOWER(COALESCE(category, '')) LIKE $%d)", len(args), len(args)))
+	}
+
+	if filter.From != nil {
+		args = append(args, filter.From.UTC())
+		where = append(where, fmt.Sprintf("occurred_at >= $%d", len(args)))
+	}
+
+	if filter.To != nil {
+		args = append(args, filter.To.UTC())
+		where = append(where, fmt.Sprintf("occurred_at < $%d", len(args)))
+	}
+
+	whereClause := strings.Join(where, " AND ")
+
+	var totalCount int
+	countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM transactions WHERE %s`, whereClause)
+	if err := s.db.QueryRow(countQuery, args...).Scan(&totalCount); err != nil {
+		return nil, 0, err
+	}
+
+	argsWithPaging := append(append([]any{}, args...), limit, offset)
+	rows, err := s.db.Query(
+		fmt.Sprintf(`SELECT id, user_id, type, amount, category, description, COALESCE(bill_image_url, ''),
+		        TO_CHAR(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+		        TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+		 FROM transactions WHERE %s ORDER BY occurred_at DESC, id DESC LIMIT $%d OFFSET $%d`,
+			whereClause, len(argsWithPaging)-1, len(argsWithPaging)),
+		argsWithPaging...,
+	)
+	if err != nil {
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -477,12 +619,12 @@ func (s *Store) ListTransactions(userID int64, limit int) ([]finance.Transaction
 			&transaction.OccurredAt,
 			&transaction.CreatedAt,
 		); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		transactions = append(transactions, transaction)
 	}
 
-	return transactions, rows.Err()
+	return transactions, totalCount, rows.Err()
 }
 
 func (s *Store) BuildSummary(userID int64) (report.Summary, error) {
